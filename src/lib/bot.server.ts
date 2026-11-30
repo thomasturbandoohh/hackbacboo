@@ -9,8 +9,8 @@ import {
   advance,
   analyze,
   diffRounds,
-  isGreen,
   messageFor,
+  scoreMessage,
   parseRounds,
   scoreOf,
   type BotEvent,
@@ -25,8 +25,6 @@ type Db = SupabaseClient<Database>;
 export type ConfigRow = Database["public"]["Tables"]["bot_configs"]["Row"];
 type Level = "info" | "ok" | "warn" | "net" | "error";
 type LogInput = { level: Level; message: string; kind?: string };
-
-const STICKER_EMOJI: Record<string, string> = { trophy: "🏆", cash: "💰", rocket: "🚀" };
 
 export async function loadConfig(db: Db, userId: string): Promise<ConfigRow> {
   const { data, error } = await db.from("bot_configs").select("*").eq("user_id", userId).maybeSingle();
@@ -109,17 +107,6 @@ async function sendText(cfg: ConfigRow, text: string, label: string, logs: LogIn
   return res.ok;
 }
 
-async function sendCelebration(cfg: ConfigRow, logs: LogInput[]) {
-  if (cfg.sticker_mode === "custom" && cfg.sticker_file_id) {
-    const res = await telegram(cfg.telegram_token, "sendSticker", { chat_id: cfg.chat_id, sticker: cfg.sticker_file_id });
-    logs.push(netLog("sendSticker (Green)", res));
-    return;
-  }
-  const emoji = STICKER_EMOJI[cfg.sticker_mode] ?? "🏆";
-  const res = await telegram(cfg.telegram_token, "sendMessage", { chat_id: cfg.chat_id, text: emoji });
-  logs.push(netLog(`sticker ${emoji} (Green)`, res));
-}
-
 const EVENT_LABEL: Record<BotEvent["type"], string> = {
   entry: "entrada",
   g1: "alerta G1",
@@ -148,10 +135,9 @@ async function dispatch(cfg: ConfigRow, events: BotEvent[], logs: LogInput[]) {
       logs.push({ level: "ok", message: `[ENGINE] ${text}`, kind: "green" });
     }
     if (!canSend) continue;
-    const body = messageFor(event, cfg.elephabet_link);
+    const body = messageFor(event);
     if (!body) continue;
-    const sent = await sendText(cfg, body, EVENT_LABEL[event.type], logs);
-    if (sent && isGreen(event)) await sendCelebration(cfg, logs);
+    await sendText(cfg, body, EVENT_LABEL[event.type], logs);
   }
 }
 
@@ -230,10 +216,6 @@ export async function runFullCheck(db: Db, userId: string, opts: { sendTest: boo
           : chat.status === 400 ? "Canal não encontrado. Confira o Chat ID." : chat.status === 403 ? "O bot não é administrador do canal ou foi removido." : `Falha (HTTP ${chat.status || "---"}) ${chat.description}`,
       });
 
-      if (cfg.sticker_mode === "custom") {
-        const file = await telegram(cfg.telegram_token, "getFile", { file_id: cfg.sticker_file_id });
-        steps.push({ label: "Sticker de Green", ok: file.ok, message: file.ok ? "File ID reconhecido pelo bot" : "Este bot não reconhece o File ID. Envie o sticker para o seu bot e use o File ID que ele receber." });
-      }
     }
 
     const lynx = await fetchLynx(cfg);
@@ -318,8 +300,11 @@ export async function runTick(db: Db, userId: string) {
   await dispatch(cfg, events, logs);
   await writeLogs(db, userId, logs);
 
-  if (events.some(isGreen) || events.some((e) => e.type === "red")) {
+  if (events.some((e) => e.type === "green" || e.type === "green_g1" || e.type === "tie" || e.type === "red")) {
     const { score } = await loadFeed(db, userId);
     await writeLogs(db, userId, [{ level: "ok", message: `[PLACAR DO DIA] ✅ ${score.greens} Greens x ❌ ${score.reds} Reds → ${score.rate}% de acerto` }]);
+    const scoreLogs: LogInput[] = [];
+    await sendText(cfg, scoreMessage(score), "placar atual", scoreLogs);
+    await writeLogs(db, userId, scoreLogs);
   }
 }

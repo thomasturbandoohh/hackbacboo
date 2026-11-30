@@ -9,7 +9,7 @@ export type BotState = { phase: Phase; side: Side | null };
 
 export type BotEvent =
   | { type: "entry"; side: Side; pattern: string }
-  | { type: "g1" }
+  | { type: "g1"; side: Side }
   | { type: "green" }
   | { type: "green_g1" }
   | { type: "tie" }
@@ -54,17 +54,19 @@ export function advance(
   let next: BotState = state;
 
   if (state.phase === "entry" || state.phase === "g1") {
+    const currentSide = state.side;
+    if (!currentSide) return { state: { phase: "idle", side: null }, events };
     if (result === "T") {
       events.push({ type: "tie" });
       return { state: { phase: "cooldown", side: null }, events };
     }
-    if (result === state.side) {
+    if (result === currentSide) {
       events.push({ type: state.phase === "entry" ? "green" : "green_g1" });
       return { state: { phase: "cooldown", side: null }, events };
     }
     if (state.phase === "entry") {
-      events.push({ type: "g1" });
-      return { state: { phase: "g1", side: state.side }, events };
+      events.push({ type: "g1", side: currentSide });
+      return { state: { phase: "g1", side: currentSide }, events };
     }
     events.push({ type: "red" });
     next = { phase: "idle", side: null };
@@ -84,45 +86,34 @@ export function advance(
   return { state: next, events };
 }
 
-const escapeHtml = (s: string) =>
-  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
 /** Telegram text (HTML parse mode) for each event. */
-export function messageFor(event: BotEvent, link: string): string | null {
+export function messageFor(event: BotEvent): string | null {
   switch (event.type) {
-    case "entry": {
-      const cta = link
-        ? `🎲 <a href="${escapeHtml(link)}">JOGAR NA ELEPHABET</a>`
-        : "🎲 JOGAR NA ELEPHABET";
-      return [
-        "🎯 SINAL CONFIRMADÍSSIMO | BAC BO LIVE",
-        `👉 Entrada: ${SIDE_LABEL[event.side]}`,
-        "🟡 Proteção no Empate (Tie)",
-        "🔄 Máximo 1 Martingale (G1)",
-        cta,
-      ].join("\n");
-    }
+    case "entry":
+      return [`🎯 ENTRADA: ${SIDE_LABEL[event.side]}`, "Proteção: 🟡"].join("\n");
     case "g1":
-      return "⚠️ ATENÇÃO: ENTRANDO NO G1! Dobre a aposta e cubra o Empate 🟡";
+      return [`⚠️ G1: ${SIDE_LABEL[event.side]}`, "Proteção: 🟡"].join("\n");
     case "green":
-      return "✅✅ GREEN NO BAC BO! Forrada de primeira!";
+      return "✅ GREEN NO BAC BO!";
     case "green_g1":
-      return "✅ GREEN NO G1! Gestão impecável!";
+      return "✅ GREEN NO G1!";
     case "tie":
-      return "🟡🟡 EMPATE CONFIRMADO! Multiplicador na conta!";
+      return "🟡 EMPATE NO BAC BO!";
     case "red":
-      return "❌ RED. Respeite o gerenciamento e aguarde a próxima análise.";
+      return "❌ LOSS NO BAC BO!";
     case "pause":
       return null;
   }
 }
 
-export const isGreen = (e: BotEvent) =>
-  e.type === "green" || e.type === "green_g1" || e.type === "tie";
-
 export function scoreOf(greens: number, reds: number) {
   const total = greens + reds;
-  return { greens, reds, rate: total === 0 ? 0 : Math.round((greens / total) * 100) };
+  return { greens, reds, rate: total === 0 ? 0 : Math.round((greens / total) * 1000) / 10 };
+}
+
+/** Concise daily score update sent after a completed Green or Loss. */
+export function scoreMessage(score: { greens: number; reds: number; rate: number }) {
+  return ["📊 PLACAR ATUAL", `Vitória: ${score.greens}`, `Loss: ${score.reds}`, `Assertividade: ${score.rate.toFixed(1)}%`].join("\n");
 }
 
 // ---------- Lynxmetrics payload reader ----------

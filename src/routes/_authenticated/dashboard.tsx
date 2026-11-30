@@ -66,15 +66,7 @@ function DashboardError({ reset }: ErrorComponentProps) {
 
 type Settings = Awaited<ReturnType<typeof getSettings>>;
 type Form = Omit<Settings, "enabled">;
-type StickerMode = "trophy" | "cash" | "rocket" | "custom";
 type Step = { label: string; ok: boolean; message: string };
-
-const STICKERS: { id: StickerMode; label: string }[] = [
-  { id: "trophy", label: "🏆 Troféu" },
-  { id: "cash", label: "💰 Cash" },
-  { id: "rocket", label: "🚀 Foguete" },
-  { id: "custom", label: "Personalizado" },
-];
 
 const LEVEL_CLASS: Record<string, string> = {
   info: "text-foreground/85",
@@ -136,7 +128,7 @@ function Dashboard() {
   // ----- autosave -----
   const save = useServerFn(saveSettings);
   const saveMutation = useMutation({
-    mutationFn: (data: Form) => save({ data: { ...data, sticker_mode: data.sticker_mode as StickerMode } }),
+    mutationFn: (data: Form) => save({ data }),
     onError: () => toast.error("Não foi possível salvar as configurações"),
   });
   const savedRef = useRef(JSON.stringify(initialForm));
@@ -188,10 +180,8 @@ function Dashboard() {
     chat_id: fieldCheck(form.chat_id, problems.chat_id, "Formato correto", "O bot precisa ser administrador do canal"),
     lynx_endpoint: fieldCheck(form.lynx_endpoint, problems.lynx_endpoint, "Endereço válido", "Endereço que devolve os resultados do Bac Bo"),
     lynx_api_key: { state: form.lynx_api_key.trim() ? "ok" : "empty", message: form.lynx_api_key.trim() ? "Chave informada" : "Preencha se a sua API exigir chave" } as Check,
-    elephabet_link: fieldCheck(form.elephabet_link, problems.elephabet_link, "Link válido", "Vai no botão 🎲 JOGAR NA ELEPHABET de cada sinal"),
-    sticker_file_id: fieldCheck(form.sticker_file_id, problems.sticker_file_id, "Formato correto", "Cole o File ID do sticker"),
   };
-  const required: Check[] = [checks.telegram_token, checks.chat_id, checks.lynx_endpoint, checks.elephabet_link, ...(form.sticker_mode === "custom" ? [checks.sticker_file_id] : [])];
+  const required: Check[] = [checks.telegram_token, checks.chat_id, checks.lynx_endpoint];
   const done = required.filter((c) => c.state === "ok").length;
   const complete = done === required.length;
   const readyToTest = complete && !dirty && !saveMutation.isPending && !saveMutation.isError;
@@ -289,40 +279,6 @@ function Dashboard() {
             <Field id="lynx_api_key" label="Lynxmetrics: API Key" check={checks.lynx_api_key}>
               <SecretInput id="lynx_api_key" value={form.lynx_api_key} onChange={(v) => set("lynx_api_key", v)} placeholder="chave de acesso" />
             </Field>
-            <Field id="elephabet_link" label="Link da plataforma Elephabet" check={checks.elephabet_link}>
-              <TermInput id="elephabet_link" type="url" value={form.elephabet_link} onChange={(e) => set("elephabet_link", e.target.value)} placeholder="https://..." {...describe("elephabet_link", checks.elephabet_link)} />
-            </Field>
-            <div className="space-y-1.5">
-              <p id="sticker-label" className="text-[11px] font-bold tracking-widest text-muted-foreground uppercase">Sticker de Green</p>
-              <div role="radiogroup" aria-labelledby="sticker-label" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {STICKERS.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={form.sticker_mode === s.id}
-                    onClick={() => set("sticker_mode", s.id)}
-                    className={cn(
-                      "h-10 border text-xs font-bold focus-visible:outline-2 focus-visible:outline-primary",
-                      form.sticker_mode === s.id ? "border-primary bg-primary/15 text-primary shadow-glow" : "border-border text-muted-foreground hover:text-primary",
-                    )}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-              {form.sticker_mode === "custom" ? (
-                <>
-                  <TermInput id="sticker_file_id" aria-label="File ID do sticker" value={form.sticker_file_id} onChange={(e) => set("sticker_file_id", e.target.value)} placeholder="CAACAgI..." {...describe("sticker_file_id", checks.sticker_file_id)} />
-                  <p id="sticker_file_id-status" role="status" className={cn("min-h-4 text-[11px]", checks.sticker_file_id.state === "ok" ? "text-primary" : checks.sticker_file_id.state === "bad" ? "text-destructive" : "text-muted-foreground")}>
-                    {checks.sticker_file_id.state === "ok" ? "✓ " : checks.sticker_file_id.state === "bad" ? "✗ " : ""}
-                    {checks.sticker_file_id.message}
-                  </p>
-                </>
-              ) : (
-                <p className="min-h-4 text-[11px] text-primary">✓ Envia o emoji animado no canal a cada Green</p>
-              )}
-            </div>
           </div>
 
           <div className="space-y-4 border-t border-border pt-4">

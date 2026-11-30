@@ -17,9 +17,6 @@ const settings = (c: ConfigRow) => ({
   chat_id: c.chat_id,
   lynx_endpoint: c.lynx_endpoint,
   lynx_api_key: c.lynx_api_key,
-  elephabet_link: c.elephabet_link,
-  sticker_mode: c.sticker_mode,
-  sticker_file_id: c.sticker_file_id,
   enabled: c.enabled,
 });
 
@@ -32,9 +29,6 @@ const settingsSchema = z.object({
   chat_id: z.string().trim().max(64),
   lynx_endpoint: z.string().trim().max(500),
   lynx_api_key: z.string().trim().max(500),
-  elephabet_link: z.string().trim().max(500),
-  sticker_mode: z.enum(["trophy", "cash", "rocket", "custom"]),
-  sticker_file_id: z.string().trim().max(200),
 });
 
 export const saveSettings = createServerFn({ method: "POST" })

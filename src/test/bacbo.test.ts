@@ -7,7 +7,7 @@ const entryOnP: BotState = { phase: "entry", side: "P" };
 describe("Bac Bo signal rules", () => {
   it("goes to G1 once after a miss and never beyond it", () => {
     const first = advance(entryOnP, ["B"]);
-    expect(first.events).toEqual([{ type: "g1" }]);
+    expect(first.events).toEqual([{ type: "g1", side: "P" }]);
     expect(first.state).toEqual({ phase: "g1", side: "P" });
 
     const second = advance(first.state, ["B", "B"], false);
@@ -47,17 +47,10 @@ describe("Bac Bo signal rules", () => {
     expect(analyze(["P", "P", "B", "B"])).toBeNull();
   });
 
-  it("writes the entry message with the yellow Tie protection and the Elephabet link", () => {
-    const text = messageFor({ type: "entry", side: "B", pattern: "x" }, "https://e.bet/?a=1&b=2");
-    expect(text).toBe(
-      [
-        "🎯 SINAL CONFIRMADÍSSIMO | BAC BO LIVE",
-        "👉 Entrada: 🔴 VERMELHO",
-        "🟡 Proteção no Empate (Tie)",
-        "🔄 Máximo 1 Martingale (G1)",
-        '🎲 <a href="https://e.bet/?a=1&amp;b=2">JOGAR NA ELEPHABET</a>',
-      ].join("\n"),
-    );
+  it("writes concise Telegram messages", () => {
+    expect(messageFor({ type: "entry", side: "B", pattern: "x" })).toBe("🎯 ENTRADA: 🔴 VERMELHO\nProteção: 🟡");
+    expect(messageFor({ type: "g1", side: "P" })).toBe("⚠️ G1: 🔵 AZUL\nProteção: 🟡");
+    expect(messageFor({ type: "red" })).toBe("❌ LOSS NO BAC BO!");
   });
 });
 
