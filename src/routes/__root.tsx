@@ -136,10 +136,6 @@ function RootComponent() {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
       void router.invalidate();
       if (event !== "SIGNED_OUT") void queryClient.invalidateQueries();
-      // Google sign-in returns to the public /auth page; move on once the session exists.
-      if (event === "SIGNED_IN" && router.state.location.pathname === "/auth") {
-        void router.navigate({ to: "/dashboard", replace: true });
-      }
     });
     return () => data.subscription.unsubscribe();
   }, [router, queryClient]);
