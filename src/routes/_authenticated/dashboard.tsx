@@ -1,7 +1,7 @@
 import { queryOptions, useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate, useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { Activity, Dices, Eye, EyeOff, LogOut, Power, Send, Trash2 } from "lucide-react";
+import { Eye, EyeOff, LogOut, Power, Send, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -11,14 +11,13 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   clearLogs,
   getSettings,
-  runLynxTest,
-  runSimulation,
-  runTelegramTest,
+  runConnectionTest,
   saveSettings,
   setPower,
   syncBot,
   validateToken,
 } from "@/lib/bot.functions";
+import { checkSettings } from "@/lib/config-rules";
 import { cn } from "@/lib/utils";
 
 const settingsQuery = queryOptions({ queryKey: ["bot-settings"], queryFn: () => getSettings() });
@@ -68,6 +67,7 @@ function DashboardError({ reset }: ErrorComponentProps) {
 type Settings = Awaited<ReturnType<typeof getSettings>>;
 type Form = Omit<Settings, "enabled">;
 type StickerMode = "trophy" | "cash" | "rocket" | "custom";
+type Step = { label: string; ok: boolean; message: string };
 
 const STICKERS: { id: StickerMode; label: string }[] = [
   { id: "trophy", label: "🏆 Troféu" },
@@ -84,12 +84,22 @@ const LEVEL_CLASS: Record<string, string> = {
   error: "text-destructive",
 };
 
-function Field({ id, label, hint, children }: { id: string; label: string; hint?: React.ReactNode; children: React.ReactNode }) {
+type Check = { state: "empty" | "ok" | "bad" | "checking"; message: string };
+
+function Field({ id, label, check, children }: { id: string; label: string; check: Check; children: React.ReactNode }) {
+  const mark = check.state === "ok" ? "✓ " : check.state === "bad" ? "✗ " : "";
   return (
     <div className="space-y-1.5">
       <label htmlFor={id} className="block text-[11px] font-bold tracking-widest text-muted-foreground uppercase">{label}</label>
       {children}
-      {hint ? <div className="min-h-4 text-[11px] leading-snug text-muted-foreground">{hint}</div> : null}
+      <p
+        id={`${id}-status`}
+        role="status"
+        className={cn("min-h-4 text-[11px] leading-snug", check.state === "ok" ? "text-primary" : check.state === "bad" ? "text-destructive" : "text-muted-foreground")}
+      >
+        {mark}
+        {check.message}
+      </p>
     </div>
   );
 }
@@ -98,7 +108,7 @@ function SecretInput({ id, value, onChange, placeholder }: { id: string; value: 
   const [shown, setShown] = useState(false);
   return (
     <div className="flex">
-      <TermInput id={id} type={shown ? "text" : "password"} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} className="border-r-0" />
+      <TermInput id={id} type={shown ? "text" : "password"} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} aria-describedby={`${id}-status`} className="border-r-0" />
       <button
         type="button"
         onClick={() => setShown((s) => !s)}
@@ -131,10 +141,12 @@ function Dashboard() {
   });
   const savedRef = useRef(JSON.stringify(initialForm));
   const [dirty, setDirty] = useState(false);
+  const [steps, setSteps] = useState<Step[] | null>(null);
+  const snapshot = JSON.stringify(form);
   useEffect(() => {
-    const snapshot = JSON.stringify(form);
     if (snapshot === savedRef.current) return;
     setDirty(true);
+    setSteps(null); // an edited configuration must be tested again
     const timer = window.setTimeout(() => {
       saveMutation.mutate(form, {
         onSuccess: () => {
@@ -145,20 +157,19 @@ function Dashboard() {
     }, 700);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form]);
+  }, [snapshot]);
   const saveState = saveMutation.isError ? "ERRO AO SALVAR" : dirty || saveMutation.isPending ? "SALVANDO..." : "✓ SALVO";
 
-  // ----- instant token validation -----
+  // ----- field warnings: format rules instantly, the token also against Telegram -----
+  const problems = checkSettings(form);
   const validate = useServerFn(validateToken);
-  const [tokenCheck, setTokenCheck] = useState<{ state: "idle" | "checking" | "ok" | "bad"; message: string }>({ state: "idle", message: "" });
+  const [tokenCheck, setTokenCheck] = useState<Check>({ state: "empty", message: "" });
+  const tokenFormatOk = problems.telegram_token === null;
   useEffect(() => {
     const token = form.telegram_token.trim();
-    if (!token) {
-      setTokenCheck({ state: "idle", message: "" });
-      return;
-    }
+    if (!tokenFormatOk) return;
     let cancelled = false;
-    setTokenCheck({ state: "checking", message: "validando..." });
+    setTokenCheck({ state: "checking", message: "validando no Telegram..." });
     const timer = window.setTimeout(() => {
       validate({ data: { token } })
         .then((r) => !cancelled && setTokenCheck({ state: r.ok ? "ok" : "bad", message: r.message }))
@@ -168,7 +179,22 @@ function Dashboard() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [form.telegram_token, validate]);
+  }, [form.telegram_token, tokenFormatOk, validate]);
+
+  const fieldCheck = (value: string, problem: string | null, okText: string, emptyText: string): Check =>
+    !value.trim() ? { state: "empty", message: emptyText } : problem ? { state: "bad", message: problem } : { state: "ok", message: okText };
+  const checks = {
+    telegram_token: !tokenFormatOk ? fieldCheck(form.telegram_token, problems.telegram_token, "", "Gerado pelo @BotFather") : tokenCheck,
+    chat_id: fieldCheck(form.chat_id, problems.chat_id, "Formato correto", "O bot precisa ser administrador do canal"),
+    lynx_endpoint: fieldCheck(form.lynx_endpoint, problems.lynx_endpoint, "Endereço válido", "Endereço que devolve os resultados do Bac Bo"),
+    lynx_api_key: { state: form.lynx_api_key.trim() ? "ok" : "empty", message: form.lynx_api_key.trim() ? "Chave informada" : "Preencha se a sua API exigir chave" } as Check,
+    elephabet_link: fieldCheck(form.elephabet_link, problems.elephabet_link, "Link válido", "Vai no botão 🎲 JOGAR NA ELEPHABET de cada sinal"),
+    sticker_file_id: fieldCheck(form.sticker_file_id, problems.sticker_file_id, "Formato correto", "Cole o File ID do sticker"),
+  };
+  const required: Check[] = [checks.telegram_token, checks.chat_id, checks.lynx_endpoint, checks.elephabet_link, ...(form.sticker_mode === "custom" ? [checks.sticker_file_id] : [])];
+  const done = required.filter((c) => c.state === "ok").length;
+  const complete = done === required.length;
+  const readyToTest = complete && !dirty && !saveMutation.isPending && !saveMutation.isError;
 
   // ----- live feed: each heartbeat also runs the engine while the system is online -----
   const sync = useServerFn(syncBot);
@@ -180,48 +206,35 @@ function Dashboard() {
   });
   const refreshFeed = () => queryClient.invalidateQueries({ queryKey: ["bot-feed"] });
 
+  // ----- one test for everything -----
+  const connectionTest = useServerFn(runConnectionTest);
+  const testMutation = useMutation({
+    mutationFn: () => connectionTest(),
+    onSuccess: (r) => {
+      setSteps(r.steps);
+      (r.ok ? toast.success : toast.error)(r.ok ? "Conexão testada: tudo certo" : "O teste encontrou problemas");
+      void refreshFeed();
+    },
+    onError: () => toast.error("O teste falhou. Tente novamente."),
+  });
+  const tested = steps !== null && steps.every((s) => s.ok);
+
   // ----- power -----
   const power = useServerFn(setPower);
   const powerMutation = useMutation({
     mutationFn: (next: boolean) => power({ data: { enabled: next } }),
     onSuccess: (r) => {
       setEnabled(r.enabled);
+      if (r.steps) {
+        setSteps(r.steps);
+        toast.error("Não foi possível ligar: uma conexão falhou");
+      }
       void refreshFeed();
     },
-    onError: () => toast.error("Não foi possível alterar o sistema"),
+    onError: () => toast.error("Não foi possível alterar o envio automático"),
   });
-  const togglePower = () => {
-    if (!enabled) {
-      const missing = [
-        !form.telegram_token.trim() && "Token do Bot",
-        !form.chat_id.trim() && "Chat ID",
-        !form.lynx_endpoint.trim() && "Endpoint da Lynxmetrics",
-      ].filter(Boolean);
-      if (missing.length > 0) {
-        toast.error(`Preencha antes de ligar: ${missing.join(", ")}`);
-        return;
-      }
-      if (dirty) {
-        toast.message("Aguarde: salvando as configurações...");
-        return;
-      }
-    }
-    powerMutation.mutate(!enabled);
-  };
 
-  // ----- immediate actions -----
-  const telegramTest = useServerFn(runTelegramTest);
-  const lynxTest = useServerFn(runLynxTest);
-  const simulation = useServerFn(runSimulation);
   const wipe = useServerFn(clearLogs);
-  const onDone = (r: { ok: boolean; message: string }) => {
-    (r.ok ? toast.success : toast.error)(r.message);
-    void refreshFeed();
-  };
-  const onFail = () => toast.error("A ação falhou. Tente novamente.");
-  const telegramMutation = useMutation({ mutationFn: () => telegramTest(), onSuccess: onDone, onError: onFail });
-  const lynxMutation = useMutation({ mutationFn: () => lynxTest(), onSuccess: onDone, onError: onFail });
-  const simulationMutation = useMutation({ mutationFn: () => simulation(), onSuccess: onDone, onError: onFail });
   const wipeMutation = useMutation({ mutationFn: () => wipe(), onSuccess: () => refreshFeed() });
 
   const signOut = async () => {
@@ -232,7 +245,6 @@ function Dashboard() {
   };
 
   const logs = feed.data?.logs ?? [];
-  const score = feed.data?.score ?? { greens: 0, reds: 0, rate: 0 };
 
   // ----- terminal auto-scroll (only while the reader is at the bottom) -----
   const termRef = useRef<HTMLDivElement>(null);
@@ -243,6 +255,8 @@ function Dashboard() {
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [lastId]);
 
+  const describe = (id: string, check: Check) => ({ "aria-describedby": `${id}-status`, "aria-invalid": check.state === "bad" });
+
   return (
     <Shell>
       <header className="mb-5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-border pb-4">
@@ -251,82 +265,97 @@ function Dashboard() {
           <p className="truncate text-[11px] text-muted-foreground">operador: {user.email}</p>
         </div>
         <div className="flex shrink-0 items-center gap-3">
-          <span className={cn("hidden items-center gap-2 border px-3 py-1.5 text-[11px] font-bold tracking-widest sm:inline-flex", enabled ? "border-primary text-primary" : "border-border text-muted-foreground")}>
-            <span className={cn("size-2 rounded-full", enabled ? "bg-primary shadow-glow" : "bg-muted-foreground")} />
-            {enabled ? "ONLINE" : "OFFLINE"}
-          </span>
+          {enabled ? (
+            <span className="hidden items-center gap-2 border border-primary px-3 py-1.5 text-[11px] font-bold tracking-widest text-primary sm:inline-flex">
+              <span className="size-2 rounded-full bg-primary shadow-glow" /> TRANSMITINDO
+            </span>
+          ) : null}
           <TermButton variant="ghost" onClick={signOut}><LogOut className="size-4" /> Sair</TermButton>
         </div>
       </header>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]">
-        <div className="order-2 lg:order-1">
-          <HudPanel title="Configuração" tag={<span role="status" className={saveMutation.isError ? "text-destructive" : ""}>{saveState}</span>}>
-            <div className="space-y-4 p-4">
-              <Field
-                id="telegram_token"
-                label="Token do Bot do Telegram"
-                hint={
-                  <span role="status" className={tokenCheck.state === "ok" ? "text-primary" : tokenCheck.state === "bad" ? "text-destructive" : ""}>
-                    {tokenCheck.state === "idle" ? "Gerado pelo @BotFather" : `${tokenCheck.state === "ok" ? "✓ " : tokenCheck.state === "bad" ? "✗ " : ""}${tokenCheck.message}`}
-                  </span>
-                }
-              >
-                <SecretInput id="telegram_token" value={form.telegram_token} onChange={(v) => set("telegram_token", v)} placeholder="123456789:AA..." />
-              </Field>
-              <Field id="chat_id" label="Chat ID do canal / grupo" hint="O bot precisa ser administrador do canal.">
-                <TermInput id="chat_id" value={form.chat_id} onChange={(e) => set("chat_id", e.target.value)} placeholder="-1001234567890" />
-              </Field>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field id="lynx_endpoint" label="Lynxmetrics: URL do endpoint" hint="Endereço que devolve os resultados do Bac Bo.">
-                  <TermInput id="lynx_endpoint" type="url" value={form.lynx_endpoint} onChange={(e) => set("lynx_endpoint", e.target.value)} placeholder="https://..." />
-                </Field>
-                <Field id="lynx_api_key" label="Lynxmetrics: API Key">
-                  <SecretInput id="lynx_api_key" value={form.lynx_api_key} onChange={(v) => set("lynx_api_key", v)} placeholder="chave de acesso" />
-                </Field>
+      <HudPanel title="Configuração" tag={<span role="status" className={saveMutation.isError ? "text-destructive" : ""}>{saveState}</span>}>
+        <div className="space-y-4 p-4">
+          <div className="grid gap-x-5 gap-y-4 md:grid-cols-2">
+            <Field id="telegram_token" label="Token do Bot do Telegram" check={checks.telegram_token}>
+              <SecretInput id="telegram_token" value={form.telegram_token} onChange={(v) => set("telegram_token", v)} placeholder="123456789:AA..." />
+            </Field>
+            <Field id="chat_id" label="Chat ID do canal / grupo" check={checks.chat_id}>
+              <TermInput id="chat_id" value={form.chat_id} onChange={(e) => set("chat_id", e.target.value)} placeholder="-1001234567890" {...describe("chat_id", checks.chat_id)} />
+            </Field>
+            <Field id="lynx_endpoint" label="Lynxmetrics: URL do endpoint" check={checks.lynx_endpoint}>
+              <TermInput id="lynx_endpoint" type="url" value={form.lynx_endpoint} onChange={(e) => set("lynx_endpoint", e.target.value)} placeholder="https://..." {...describe("lynx_endpoint", checks.lynx_endpoint)} />
+            </Field>
+            <Field id="lynx_api_key" label="Lynxmetrics: API Key" check={checks.lynx_api_key}>
+              <SecretInput id="lynx_api_key" value={form.lynx_api_key} onChange={(v) => set("lynx_api_key", v)} placeholder="chave de acesso" />
+            </Field>
+            <Field id="elephabet_link" label="Link da plataforma Elephabet" check={checks.elephabet_link}>
+              <TermInput id="elephabet_link" type="url" value={form.elephabet_link} onChange={(e) => set("elephabet_link", e.target.value)} placeholder="https://..." {...describe("elephabet_link", checks.elephabet_link)} />
+            </Field>
+            <div className="space-y-1.5">
+              <p id="sticker-label" className="text-[11px] font-bold tracking-widest text-muted-foreground uppercase">Sticker de Green</p>
+              <div role="radiogroup" aria-labelledby="sticker-label" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {STICKERS.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={form.sticker_mode === s.id}
+                    onClick={() => set("sticker_mode", s.id)}
+                    className={cn(
+                      "h-10 border text-xs font-bold focus-visible:outline-2 focus-visible:outline-primary",
+                      form.sticker_mode === s.id ? "border-primary bg-primary/15 text-primary shadow-glow" : "border-border text-muted-foreground hover:text-primary",
+                    )}
+                  >
+                    {s.label}
+                  </button>
+                ))}
               </div>
-              <Field id="elephabet_link" label="Link da plataforma Elephabet" hint="Vai no botão 🎲 JOGAR NA ELEPHABET de cada sinal.">
-                <TermInput id="elephabet_link" type="url" value={form.elephabet_link} onChange={(e) => set("elephabet_link", e.target.value)} placeholder="https://..." />
-              </Field>
-              <div className="space-y-1.5">
-                <p id="sticker-label" className="text-[11px] font-bold tracking-widest text-muted-foreground uppercase">Sticker de Green</p>
-                <div role="radiogroup" aria-labelledby="sticker-label" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {STICKERS.map((s) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={form.sticker_mode === s.id}
-                      onClick={() => set("sticker_mode", s.id)}
-                      className={cn(
-                        "h-10 border text-xs font-bold focus-visible:outline-2 focus-visible:outline-primary",
-                        form.sticker_mode === s.id ? "border-primary bg-primary/15 text-primary shadow-glow" : "border-border text-muted-foreground hover:text-primary",
-                      )}
-                    >
-                      {s.label}
-                    </button>
-                  ))}
-                </div>
-                {form.sticker_mode === "custom" ? (
-                  <TermInput aria-label="File ID do sticker" value={form.sticker_file_id} onChange={(e) => set("sticker_file_id", e.target.value)} placeholder="File ID do sticker (CAACAgI...)" />
-                ) : (
-                  <p className="text-[11px] text-muted-foreground">Envia o emoji animado no canal a cada Green.</p>
-                )}
-              </div>
+              {form.sticker_mode === "custom" ? (
+                <>
+                  <TermInput id="sticker_file_id" aria-label="File ID do sticker" value={form.sticker_file_id} onChange={(e) => set("sticker_file_id", e.target.value)} placeholder="CAACAgI..." {...describe("sticker_file_id", checks.sticker_file_id)} />
+                  <p id="sticker_file_id-status" role="status" className={cn("min-h-4 text-[11px]", checks.sticker_file_id.state === "ok" ? "text-primary" : checks.sticker_file_id.state === "bad" ? "text-destructive" : "text-muted-foreground")}>
+                    {checks.sticker_file_id.state === "ok" ? "✓ " : checks.sticker_file_id.state === "bad" ? "✗ " : ""}
+                    {checks.sticker_file_id.message}
+                  </p>
+                </>
+              ) : (
+                <p className="min-h-4 text-[11px] text-primary">✓ Envia o emoji animado no canal a cada Green</p>
+              )}
             </div>
-          </HudPanel>
-        </div>
+          </div>
 
-        <div className="order-1 space-y-5 lg:order-2">
-          <HudPanel title="Chave mestra" tag="BAC BO LIVE">
-            <div className="p-4">
+          <div className="space-y-4 border-t border-border pt-4">
+            {readyToTest ? (
+              <TermButton className="w-full" disabled={testMutation.isPending} onClick={() => testMutation.mutate()}>
+                <Send className="size-4" /> {testMutation.isPending ? "Testando tudo..." : "Testar Conexão"}
+              </TermButton>
+            ) : (
+              <p role="status" className="text-xs text-muted-foreground">
+                {complete
+                  ? "Salvando as configurações..."
+                  : `${done} de ${required.length} campos corretos. O botão Testar Conexão aparece quando todos estiverem certos.`}
+              </p>
+            )}
+
+            {steps ? (
+              <ul aria-label="Resultado do teste" className="space-y-1 border border-border bg-background/70 p-3 text-xs">
+                {steps.map((s) => (
+                  <li key={s.label} className={cn("break-words", s.ok ? "text-primary" : "text-destructive")}>
+                    {s.ok ? "✓" : "✗"} <span className="font-bold">{s.label}:</span> {s.message}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+
+            {tested || enabled ? (
               <button
                 type="button"
                 role="switch"
                 aria-checked={enabled}
                 aria-label="Envio automático de sinais"
-                disabled={powerMutation.isPending}
-                onClick={togglePower}
+                disabled={powerMutation.isPending || (!enabled && !readyToTest)}
+                onClick={() => powerMutation.mutate(!enabled)}
                 className={cn(
                   "flex w-full items-center gap-4 border-2 p-4 text-left transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-60",
                   enabled ? "border-primary bg-primary/10 shadow-glow-lg" : "border-border bg-background/60",
@@ -338,43 +367,19 @@ function Dashboard() {
                   </span>
                 </span>
                 <span className="min-w-0">
-                  <span className={cn("block text-base font-extrabold tracking-wide sm:text-lg", enabled ? "text-glow text-primary" : "text-muted-foreground")}>
-                    {enabled ? "SISTEMA ONLINE" : "SISTEMA OFFLINE"}
+                  <span className={cn("block text-base font-extrabold tracking-wide sm:text-lg", enabled ? "text-glow text-primary" : "text-foreground")}>
+                    {powerMutation.isPending ? "VERIFICANDO..." : enabled ? "SISTEMA ONLINE" : "LIGAR ENVIO AUTOMÁTICO"}
                   </span>
                   <span className="block text-[11px] tracking-widest text-muted-foreground">
-                    {enabled ? "TRANSMITINDO SINAIS" : "envio automático desligado"}
+                    {enabled ? "TRANSMITINDO SINAIS · toque para desligar" : "Bac Bo Live · máx. G1 · 🟡 Empate protegido · 1 rodada de pausa pós-Green"}
                   </span>
                 </span>
               </button>
-              <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-                Regras: máx. 1 Martingale (G1) · 🟡 proteção no Empate · 1 rodada de pausa pós-Green. O robô transmite enquanto este painel estiver aberto.
-              </p>
-            </div>
-          </HudPanel>
-
-          <HudPanel title="Placar do dia">
-            <dl className="grid grid-cols-3 divide-x divide-border text-center">
-              <div className="p-4"><dt className="text-[11px] tracking-widest text-muted-foreground">GREENS</dt><dd className="text-glow text-3xl font-extrabold text-primary">{score.greens}</dd></div>
-              <div className="p-4"><dt className="text-[11px] tracking-widest text-muted-foreground">REDS</dt><dd className="text-3xl font-extrabold text-destructive">{score.reds}</dd></div>
-              <div className="p-4"><dt className="text-[11px] tracking-widest text-muted-foreground">ACERTO</dt><dd className="text-3xl font-extrabold text-info">{score.greens + score.reds === 0 ? "--" : `${score.rate}%`}</dd></div>
-            </dl>
-          </HudPanel>
-
-          <HudPanel title="Ação imediata">
-            <div className="grid gap-2 p-4">
-              <TermButton variant="ghost" disabled={telegramMutation.isPending} onClick={() => telegramMutation.mutate()}>
-                <Send className="size-4" /> {telegramMutation.isPending ? "Enviando..." : "Testar Conexão Telegram"}
-              </TermButton>
-              <TermButton variant="ghost" disabled={lynxMutation.isPending} onClick={() => lynxMutation.mutate()}>
-                <Activity className="size-4" /> {lynxMutation.isPending ? "Consultando..." : "Testar API Lynxmetrics"}
-              </TermButton>
-              <TermButton variant="ghost" disabled={simulationMutation.isPending} onClick={() => simulationMutation.mutate()}>
-                <Dices className="size-4" /> {simulationMutation.isPending ? "Simulando..." : "Simular Sinal Bac Bo"}
-              </TermButton>
-            </div>
-          </HudPanel>
+            ) : null}
+            {enabled ? <p className="text-[11px] text-muted-foreground">O robô transmite enquanto este painel estiver aberto.</p> : null}
+          </div>
         </div>
-      </div>
+      </HudPanel>
 
       <HudPanel
         className="mt-5"
@@ -406,7 +411,7 @@ function Dashboard() {
           ))}
           {feed.isSuccess ? (
             <p className="text-muted-foreground">
-              &gt; {logs.length === 0 ? "nenhum evento ainda. Ligue o sistema ou rode um teste." : enabled ? "monitorando rodadas" : "em espera"}
+              &gt; {logs.length === 0 ? "nenhum evento ainda. Preencha a configuração e teste a conexão." : enabled ? "monitorando rodadas" : "em espera"}
               <span className="cursor-blink text-primary">_</span>
             </p>
           ) : null}

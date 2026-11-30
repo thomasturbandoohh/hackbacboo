@@ -2,6 +2,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { Database } from "@/integrations/supabase/types";
+import { checkSettings } from "./config-rules";
 import {
   OUTCOME_ICON,
   SIDE_LABEL,
@@ -129,7 +130,7 @@ const EVENT_LABEL: Record<BotEvent["type"], string> = {
   pause: "pausa",
 };
 
-async function dispatch(cfg: ConfigRow, events: BotEvent[], logs: LogInput[], opts: { test: boolean }) {
+async function dispatch(cfg: ConfigRow, events: BotEvent[], logs: LogInput[]) {
   const canSend = Boolean(cfg.telegram_token && cfg.chat_id);
   for (const event of events) {
     if (event.type === "pause") {
@@ -141,30 +142,17 @@ async function dispatch(cfg: ConfigRow, events: BotEvent[], logs: LogInput[], op
     } else if (event.type === "g1") {
       logs.push({ level: "warn", message: "[ENGINE] Entrada não bateu → G1 (único gale)" });
     } else if (event.type === "red") {
-      logs.push({ level: "error", message: "[ENGINE] ❌ RED no G1", ...(opts.test ? {} : { kind: "red" }) });
+      logs.push({ level: "error", message: "[ENGINE] ❌ RED no G1", kind: "red" });
     } else {
       const text = event.type === "tie" ? "🟡 EMPATE pago" : event.type === "green" ? "✅ GREEN de primeira" : "✅ GREEN no G1";
-      logs.push({ level: "ok", message: `[ENGINE] ${text}`, ...(opts.test ? {} : { kind: "green" }) });
+      logs.push({ level: "ok", message: `[ENGINE] ${text}`, kind: "green" });
     }
     if (!canSend) continue;
     const body = messageFor(event, cfg.elephabet_link);
     if (!body) continue;
-    const text = opts.test ? `🧪 SIMULAÇÃO DE TESTE\n${body}` : body;
-    const sent = await sendText(cfg, text, EVENT_LABEL[event.type], logs);
+    const sent = await sendText(cfg, body, EVENT_LABEL[event.type], logs);
     if (sent && isGreen(event)) await sendCelebration(cfg, logs);
   }
-}
-
-export async function testTelegram(db: Db, userId: string) {
-  const cfg = await loadConfig(db, userId);
-  if (!cfg.telegram_token || !cfg.chat_id) {
-    await writeLogs(db, userId, [{ level: "error", message: "[TELEGRAM] Informe o Token do Bot e o Chat ID antes de testar" }]);
-    return { ok: false, message: "Informe o Token do Bot e o Chat ID" };
-  }
-  const logs: LogInput[] = [];
-  const ok = await sendText(cfg, "🟢 CONEXÃO OK | Robô Bac Bo Live conectado a este canal.", "teste de conexão", logs);
-  await writeLogs(db, userId, logs);
-  return { ok, message: ok ? "Mensagem de teste enviada ao canal" : "O Telegram recusou o envio. Veja o terminal." };
 }
 
 // ---------- Lynxmetrics ----------
@@ -206,52 +194,62 @@ export async function fetchLynx(cfg: ConfigRow): Promise<LynxResult> {
 
 const strip = (rounds: Round[], n = 14) => rounds.slice(-n).map((r) => OUTCOME_ICON[r.outcome]).join("");
 
-export async function testLynx(db: Db, userId: string) {
+// ---------- Full connection check ----------
+
+export type CheckStep = { label: string; ok: boolean; message: string };
+
+/**
+ * Tests everything the robot depends on, in order. With `sendTest` a live message goes to the
+ * channel; without it the channel is only looked up (used before going online).
+ */
+export async function runFullCheck(db: Db, userId: string, opts: { sendTest: boolean }): Promise<{ ok: boolean; steps: CheckStep[] }> {
   const cfg = await loadConfig(db, userId);
-  const res = await fetchLynx(cfg);
-  if (!res.ok) {
-    await writeLogs(db, userId, [{ level: "error", message: `[LYNXMETRICS] FALHA: ${res.error}` }]);
-    return { ok: false, message: res.error };
+  const steps: CheckStep[] = [];
+  const problems = checkSettings(cfg);
+  const firstProblem = Object.values(problems).find((v) => v !== null);
+  if (firstProblem) {
+    steps.push({ label: "Configuração", ok: false, message: firstProblem });
+  } else {
+    const me = await telegram(cfg.telegram_token, "getMe", {});
+    const username = (me.result as { username?: string } | null)?.username;
+    steps.push({
+      label: "Token do Bot",
+      ok: me.ok,
+      message: me.ok ? `@${username ?? "bot"} respondeu (HTTP 200)` : me.status === 401 || me.status === 404 ? "Token recusado pelo Telegram. Confira no @BotFather." : `Telegram não respondeu (HTTP ${me.status || "---"})`,
+    });
+
+    if (me.ok) {
+      const chat = opts.sendTest
+        ? await telegram(cfg.telegram_token, "sendMessage", { chat_id: cfg.chat_id, text: "🟢 CONEXÃO OK | Robô Bac Bo Live conectado a este canal." })
+        : await telegram(cfg.telegram_token, "getChat", { chat_id: cfg.chat_id });
+      steps.push({
+        label: "Canal do Telegram",
+        ok: chat.ok,
+        message: chat.ok
+          ? opts.sendTest ? "Mensagem de teste entregue no canal" : "Canal encontrado"
+          : chat.status === 400 ? "Canal não encontrado. Confira o Chat ID." : chat.status === 403 ? "O bot não é administrador do canal ou foi removido." : `Falha (HTTP ${chat.status || "---"}) ${chat.description}`,
+      });
+
+      if (cfg.sticker_mode === "custom") {
+        const file = await telegram(cfg.telegram_token, "getFile", { file_id: cfg.sticker_file_id });
+        steps.push({ label: "Sticker de Green", ok: file.ok, message: file.ok ? "File ID reconhecido pelo bot" : "Este bot não reconhece o File ID. Envie o sticker para o seu bot e use o File ID que ele receber." });
+      }
+    }
+
+    const lynx = await fetchLynx(cfg);
+    steps.push({
+      label: "API Lynxmetrics",
+      ok: lynx.ok,
+      message: lynx.ok ? `${lynx.rounds.length} rodadas lidas: ${strip(lynx.rounds, 10)}` : lynx.error,
+    });
   }
-  const found = analyze(res.rounds.map((r) => r.outcome));
+
+  const ok = steps.every((s) => s.ok);
   await writeLogs(db, userId, [
-    { level: "net", message: `[LYNXMETRICS] HTTP 200 OK → ${res.rounds.length} rodadas lidas` },
-    { level: "info", message: `[LYNXMETRICS] Últimas (antiga → recente): ${strip(res.rounds)}` },
-    { level: "info", message: found ? `[ENGINE] Padrão atual: ${found.pattern} → ${SIDE_LABEL[found.side]}` : "[ENGINE] Nenhum padrão no momento" },
+    ...steps.map((s): LogInput => ({ level: s.ok ? "net" : "error", message: `[TESTE] ${s.label}: ${s.ok ? "OK" : "FALHA"} → ${s.message}` })),
+    { level: ok ? "ok" : "error", message: ok ? "[TESTE] Tudo certo. Robô pronto para transmitir." : "[TESTE] Corrija os itens em vermelho e teste de novo." },
   ]);
-  return { ok: true, message: `${res.rounds.length} rodadas lidas` };
-}
-
-// ---------- Simulation ----------
-
-export async function simulateSignal(db: Db, userId: string) {
-  const cfg = await loadConfig(db, userId);
-  const pick = (): Outcome => {
-    const r = Math.random();
-    return r < 0.1 ? "T" : r < 0.55 ? "P" : "B";
-  };
-  const history: Outcome[] = [];
-  let found = null as ReturnType<typeof analyze>;
-  while (!found && history.length < 400) {
-    history.push(pick());
-    found = analyze(history);
-  }
-  const side: Side = found?.side ?? "P";
-  const logs: LogInput[] = [{ level: "warn", message: "[SIMULADOR] Rodadas fictícias. Não conta no placar." }];
-  if (!cfg.telegram_token || !cfg.chat_id) {
-    logs.push({ level: "warn", message: "[SIMULADOR] Telegram não configurado: simulação só no terminal" });
-  }
-  let state: BotState = { phase: "entry", side };
-  const events: BotEvent[] = [{ type: "entry", side, pattern: found?.pattern ?? "Repetição (3x)" }];
-  while (state.phase === "entry" || state.phase === "g1") {
-    history.push(pick());
-    const step = advance(state, history, false);
-    events.push(...step.events);
-    state = step.state;
-  }
-  await dispatch(cfg, events, logs, { test: true });
-  await writeLogs(db, userId, logs);
-  return { ok: !logs.some((l) => l.level === "error"), message: "Simulação concluída. Veja o terminal." };
+  return { ok, steps };
 }
 
 // ---------- Autonomous tick ----------
@@ -317,7 +315,7 @@ export async function runTick(db: Db, userId: string) {
     .select("user_id");
   if (claim.error || (claim.data ?? []).length === 0) return;
 
-  await dispatch(cfg, events, logs, { test: false });
+  await dispatch(cfg, events, logs);
   await writeLogs(db, userId, logs);
 
   if (events.some(isGreen) || events.some((e) => e.type === "red")) {

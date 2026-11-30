@@ -6,10 +6,8 @@ import {
   checkToken,
   loadConfig,
   loadFeed,
+  runFullCheck,
   runTick,
-  simulateSignal,
-  testLynx,
-  testTelegram,
   writeLogs,
   type ConfigRow,
 } from "./bot.server";
@@ -54,6 +52,11 @@ export const setPower = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ enabled: z.boolean() }).parse(d))
   .handler(async ({ data, context }) => {
     const cfg = await loadConfig(context.supabase, context.userId);
+    // Going online re-checks every connection first, so the robot never starts broken.
+    if (data.enabled) {
+      const check = await runFullCheck(context.supabase, context.userId, { sendTest: false });
+      if (!check.ok) return { enabled: false, steps: check.steps };
+    }
     // Every power change starts from a clean slate so no stale signal is resumed.
     const { error } = await context.supabase
       .from("bot_configs")
@@ -63,9 +66,9 @@ export const setPower = createServerFn({ method: "POST" })
     await writeLogs(context.supabase, context.userId, [
       data.enabled
         ? { level: "ok", message: "[SISTEMA] ONLINE → transmitindo sinais do Bac Bo Live" }
-        : { level: "warn", message: "[SISTEMA] OFFLINE → envio automático desligado" },
+        : { level: "warn", message: "[SISTEMA] Envio automático desligado" },
     ]);
-    return { enabled: data.enabled };
+    return { enabled: data.enabled, steps: null };
   });
 
 export const validateToken = createServerFn({ method: "POST" })
@@ -73,17 +76,9 @@ export const validateToken = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ token: z.string().trim().max(200) }).parse(d))
   .handler(async ({ data }) => checkToken(data.token));
 
-export const runTelegramTest = createServerFn({ method: "POST" })
+export const runConnectionTest = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => testTelegram(context.supabase, context.userId));
-
-export const runLynxTest = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => testLynx(context.supabase, context.userId));
-
-export const runSimulation = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => simulateSignal(context.supabase, context.userId));
+  .handler(async ({ context }) => runFullCheck(context.supabase, context.userId, { sendTest: true }));
 
 export const clearLogs = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
