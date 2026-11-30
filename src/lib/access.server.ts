@@ -9,10 +9,16 @@ export async function hasAdministrator(): Promise<boolean> {
 export async function claimAdministrator(email: string, password: string): Promise<boolean> {
   if (await hasAdministrator()) return false;
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const { error } = await supabaseAdmin.auth.admin.createUser({ email, password, email_confirm: true });
-  if (error) {
-    console.error("administrator creation failed", error.message);
+  const { data, error } = await supabaseAdmin.auth.admin.createUser({ email, password, email_confirm: true });
+  if (error || !data.user) {
+    console.error("administrator creation failed", error?.message);
     return false;
+  }
+  // After an access reset, the saved robot settings and logs follow the new administrator.
+  const id = data.user.id;
+  for (const table of ["bot_configs", "bot_logs"] as const) {
+    const moved = await supabaseAdmin.from(table).update({ user_id: id }).neq("user_id", id);
+    if (moved.error) console.error(`could not hand ${table} to the new administrator`, moved.error.message);
   }
   return true;
 }
