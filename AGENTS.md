@@ -28,3 +28,11 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- Signal rules, Telegram copy and the Lynxmetrics payload reader live in `src/lib/bacbo.ts` as pure functions with tests in `src/test/bacbo.test.ts`. Why: the betting rules must be testable without network or database.
+- All Telegram and Lynxmetrics calls run in `src/lib/bot.server.ts`, reached through `src/lib/bot.functions.ts` (auth-protected). Why: tokens never travel to third parties from the browser and never get logged.
+- The engine runs on the dashboard heartbeat (`syncBot`, every 5s) and claims each step with the `version` column on `bot_configs` before sending. Why: round cadence is faster than scheduled jobs allow, and two open panels must not double-send.
+- Each account owns one `bot_configs` row and its `bot_logs`; RLS scopes both to the owner. Results that count for the daily score are log rows with `kind` set to `green` or `red`.
+- No default or hardcoded credentials: access is Supabase Auth (Gmail + password, or Google). Why: the panel holds a bot token.
