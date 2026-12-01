@@ -7,6 +7,7 @@ import {
   OUTCOME_ICON,
   SIDE_LABEL,
   advance,
+  channelProblem,
   analyze,
   diffRounds,
   messageFor,
@@ -211,7 +212,7 @@ export async function runFullCheck(db: Db, userId: string, opts: { sendTest: boo
         ok: chat.ok,
         message: chat.ok
           ? "Canal verificado com sucesso"
-          : chat.status === 400 ? "Canal não encontrado. Confira o Chat ID." : chat.status === 403 ? "O bot não é administrador do canal ou foi removido." : `Falha (HTTP ${chat.status || "---"}) ${chat.description}`,
+          : channelProblem(chat.status, chat.description),
       });
     }
 
@@ -304,4 +305,32 @@ export async function runTick(db: Db, userId: string) {
     await sendText(cfg, scoreMessage(score), "placar atual", scoreLogs);
     await writeLogs(db, userId, scoreLogs);
   }
+}
+
+/** Erases the whole terminal, results included, so the day's score starts again from zero. */
+export async function wipeLogs(db: Db, userId: string) {
+  const { error } = await db.from("bot_logs").delete().eq("user_id", userId);
+  if (error) throw new Error("Não foi possível limpar o terminal");
+}
+
+/** Factory reset: switches the robot off and empties every saved field and the terminal. */
+export async function resetAll(db: Db, userId: string) {
+  const cfg = await loadConfig(db, userId);
+  const { error } = await db
+    .from("bot_configs")
+    .update({
+      telegram_token: "",
+      chat_id: "",
+      lynx_endpoint: "",
+      lynx_api_key: "",
+      enabled: false,
+      phase: "idle",
+      side: null,
+      round_cursor: null,
+      last_status: "",
+      version: cfg.version + 1,
+    })
+    .eq("user_id", userId);
+  if (error) throw new Error("Não foi possível restaurar o painel");
+  await wipeLogs(db, userId);
 }

@@ -2,12 +2,15 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { normalizeChatId } from "./config-rules";
 import {
   checkToken,
   loadConfig,
   loadFeed,
+  resetAll,
   runFullCheck,
   runTick,
+  wipeLogs,
   writeLogs,
   type ConfigRow,
 } from "./bot.server";
@@ -26,7 +29,7 @@ export const getSettings = createServerFn({ method: "GET" })
 
 const settingsSchema = z.object({
   telegram_token: z.string().trim().max(200),
-  chat_id: z.string().trim().max(64),
+  chat_id: z.string().max(200).transform(normalizeChatId),
   lynx_endpoint: z.string().trim().max(500),
   lynx_api_key: z.string().trim().max(500),
 });
@@ -77,8 +80,14 @@ export const runConnectionTest = createServerFn({ method: "POST" })
 export const clearLogs = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
-    // Results (kind set) are kept: they feed the day's scoreboard.
-    await context.supabase.from("bot_logs").delete().eq("user_id", context.userId).is("kind", null);
+    await wipeLogs(context.supabase, context.userId);
+    return { ok: true };
+  });
+
+export const restoreDefaults = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    await resetAll(context.supabase, context.userId);
     return { ok: true };
   });
 

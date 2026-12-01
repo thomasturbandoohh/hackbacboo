@@ -222,3 +222,15 @@ export function diffRounds(cursor: string | null, rounds: Round[]): { fresh: num
   }
   return { fresh: -1, cursor: next };
 }
+
+/** Explains, in the owner's words, why Telegram refused the configured channel. */
+export function channelProblem(status: number, description: string): string {
+  const d = description.toLowerCase();
+  if (d.includes("chat not found"))
+    return "O Telegram não encontrou esse canal para este bot. O formato do Chat ID está certo, então falta adicionar o bot como administrador do canal, ou o número é de outro canal.";
+  if (status === 403 || d.includes("not a member") || d.includes("kicked"))
+    return "O bot não está no canal ou foi removido. Adicione o bot como administrador do canal.";
+  if (d.includes("not enough rights") || d.includes("need administrator"))
+    return "O bot está no canal, mas sem permissão para publicar. Marque a permissão de postar mensagens.";
+  return `Falha (HTTP ${status || "---"}) ${description}`.trim();
+}

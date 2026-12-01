@@ -1,7 +1,7 @@
 import { queryOptions, useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate, useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { Eye, EyeOff, LogOut, Power, Send, Trash2 } from "lucide-react";
+import { Eye, EyeOff, LogOut, Power, RotateCcw, Send, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -11,13 +11,14 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   clearLogs,
   getSettings,
+  restoreDefaults,
   runConnectionTest,
   saveSettings,
   setPower,
   syncBot,
   validateToken,
 } from "@/lib/bot.functions";
-import { checkSettings } from "@/lib/config-rules";
+import { checkSettings, normalizeChatId } from "@/lib/config-rules";
 import { cn } from "@/lib/utils";
 
 const settingsQuery = queryOptions({ queryKey: ["bot-settings"], queryFn: () => getSettings() });
@@ -177,7 +178,7 @@ function Dashboard() {
     !value.trim() ? { state: "empty", message: emptyText } : problem ? { state: "bad", message: problem } : { state: "ok", message: okText };
   const checks = {
     telegram_token: !tokenFormatOk ? fieldCheck(form.telegram_token, problems.telegram_token, "", "Gerado pelo @BotFather") : tokenCheck,
-    chat_id: fieldCheck(form.chat_id, problems.chat_id, "Formato correto", "O bot precisa ser administrador do canal"),
+    chat_id: fieldCheck(form.chat_id, problems.chat_id, "Formato correto. O bot precisa ser administrador do canal", "O bot precisa ser administrador do canal"),
     lynx_endpoint: fieldCheck(form.lynx_endpoint, problems.lynx_endpoint, "Endereço válido", "Endereço que devolve os resultados do Bac Bo"),
     lynx_api_key: { state: form.lynx_api_key.trim() ? "ok" : "empty", message: form.lynx_api_key.trim() ? "Chave informada" : "Preencha se a sua API exigir chave" } as Check,
   };
@@ -225,7 +226,32 @@ function Dashboard() {
   });
 
   const wipe = useServerFn(clearLogs);
-  const wipeMutation = useMutation({ mutationFn: () => wipe(), onSuccess: () => refreshFeed() });
+  const wipeMutation = useMutation({
+    mutationFn: () => wipe(),
+    onSuccess: () => refreshFeed(),
+    onError: () => toast.error("Não foi possível limpar o terminal"),
+  });
+
+  // ----- restore: empties every field and the terminal so the setup starts over -----
+  const restore = useServerFn(restoreDefaults);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+  const restoreMutation = useMutation({
+    mutationFn: () => restore(),
+    onSuccess: () => {
+      const empty: Form = { telegram_token: "", chat_id: "", lynx_endpoint: "", lynx_api_key: "" };
+      savedRef.current = JSON.stringify(empty);
+      setForm(empty);
+      setDirty(false);
+      setSteps(null);
+      setEnabled(false);
+      setConfirmRestore(false);
+      queryClient.setQueryData(settingsQuery.queryKey, { ...empty, enabled: false });
+      toast.success("Painel restaurado. Preencha tudo de novo.");
+      void refreshFeed();
+    },
+    onError: () => toast.error("Não foi possível restaurar o painel"),
+  });
+  const saving = dirty || saveMutation.isPending;
 
   const signOut = async () => {
     await queryClient.cancelQueries();
@@ -260,9 +286,25 @@ function Dashboard() {
               <span className="size-2 rounded-full bg-primary shadow-glow" /> TRANSMITINDO
             </span>
           ) : null}
+          <TermButton variant="ghost" onClick={() => setConfirmRestore(true)} disabled={confirmRestore}><RotateCcw className="size-4" /> Restaurar</TermButton>
           <TermButton variant="ghost" onClick={signOut}><LogOut className="size-4" /> Sair</TermButton>
         </div>
       </header>
+
+      {confirmRestore ? (
+        <div role="alertdialog" aria-labelledby="restore-title" className="mb-5 space-y-3 border-2 border-destructive bg-background/90 p-4">
+          <p id="restore-title" className="text-sm font-bold text-destructive">Restaurar o painel?</p>
+          <p className="text-xs text-muted-foreground">
+            Isso apaga o Token do Bot, o Chat ID, o endereço e a chave da Lynxmetrics e todo o terminal, e desliga o envio automático. Você vai precisar preencher tudo de novo.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <TermButton onClick={() => restoreMutation.mutate()} disabled={restoreMutation.isPending || saving}>
+              {restoreMutation.isPending ? "Apagando..." : "Sim, apagar tudo"}
+            </TermButton>
+            <TermButton variant="ghost" onClick={() => setConfirmRestore(false)} disabled={restoreMutation.isPending}>Cancelar</TermButton>
+          </div>
+        </div>
+      ) : null}
 
       <HudPanel title="Configuração" tag={<span role="status" className={saveMutation.isError ? "text-destructive" : ""}>{saveState}</span>}>
         <div className="space-y-4 p-4">
@@ -271,7 +313,7 @@ function Dashboard() {
               <SecretInput id="telegram_token" value={form.telegram_token} onChange={(v) => set("telegram_token", v)} placeholder="123456789:AA..." />
             </Field>
             <Field id="chat_id" label="Chat ID do canal / grupo" check={checks.chat_id}>
-              <TermInput id="chat_id" value={form.chat_id} onChange={(e) => set("chat_id", e.target.value)} placeholder="-1001234567890" {...describe("chat_id", checks.chat_id)} />
+              <TermInput id="chat_id" value={form.chat_id} onChange={(e) => set("chat_id", e.target.value)} onBlur={(e) => set("chat_id", normalizeChatId(e.target.value))} placeholder="-1001234567890" {...describe("chat_id", checks.chat_id)} />
             </Field>
             <Field id="lynx_endpoint" label="Lynxmetrics: URL do endpoint" check={checks.lynx_endpoint}>
               <TermInput id="lynx_endpoint" type="url" value={form.lynx_endpoint} onChange={(e) => set("lynx_endpoint", e.target.value)} placeholder="https://..." {...describe("lynx_endpoint", checks.lynx_endpoint)} />

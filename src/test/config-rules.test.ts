@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { checkSettings, settingsComplete, type SettingsInput } from "@/lib/config-rules";
+import { checkSettings, normalizeChatId, settingsComplete, type SettingsInput } from "@/lib/config-rules";
 
 const good: SettingsInput = {
   telegram_token: "123456789:AAHabcdefghijklmnopqrstuvwxyz012345",
@@ -21,5 +21,17 @@ describe("configuration rules", () => {
     expect(problems.chat_id).toContain("-100");
     expect(problems.lynx_endpoint).toContain("https://");
     expect(settingsComplete(bad)).toBe(false);
+  });
+
+  it("accepts every Chat ID Telegram accepts, however it was pasted", () => {
+    for (const chat_id of ["-1006088948850", " -100 6088948850 ", "−1006088948850", "-4567890123", "987654321", "@meucanal", "https://t.me/meucanal", '"-1006088948850"']) {
+      expect(checkSettings({ ...good, chat_id }).chat_id, chat_id).toBeNull();
+    }
+    expect(normalizeChatId(" −100 6088948850\n")).toBe("-1006088948850");
+    expect(normalizeChatId("https://t.me/meucanal")).toBe("@meucanal");
+  });
+
+  it("refuses an invite link as Chat ID and says what to use", () => {
+    expect(checkSettings({ ...good, chat_id: "https://t.me/+AbCdEf123" }).chat_id).toContain("Link de convite");
   });
 });

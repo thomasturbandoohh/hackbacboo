@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { advance, analyze, diffRounds, messageFor, parseRounds, type BotState, type Outcome } from "@/lib/bacbo";
+import { advance, analyze, channelProblem, diffRounds, messageFor, parseRounds, type BotState, type Outcome } from "@/lib/bacbo";
 
 const entryOnP: BotState = { phase: "entry", side: "P" };
 
@@ -65,5 +65,18 @@ describe("Lynxmetrics reader", () => {
     expect(diffRounds("id:2", rounds)).toEqual({ fresh: 1, cursor: "id:3" });
     expect(diffRounds(null, rounds).fresh).toBe(-1);
     expect(diffRounds("sig:PPB", parseRounds(["P", "B", "B", "P", "P"]))).toEqual({ fresh: 2, cursor: "sig:PPBBP" });
+  });
+});
+
+describe("channel failure copy", () => {
+  it("says the bot is missing from the channel when Telegram cannot find the chat", () => {
+    const text = channelProblem(400, "Bad Request: chat not found");
+    expect(text).toContain("administrador");
+    expect(text).toContain("formato do Chat ID está certo");
+  });
+
+  it("tells a removed bot apart from a bot without posting rights", () => {
+    expect(channelProblem(403, "Forbidden: bot is not a member of the channel chat")).toContain("foi removido");
+    expect(channelProblem(400, "Bad Request: not enough rights to send text messages to the chat")).toContain("permissão");
   });
 });
