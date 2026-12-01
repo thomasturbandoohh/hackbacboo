@@ -205,17 +205,14 @@ export async function runFullCheck(db: Db, userId: string, opts: { sendTest: boo
     });
 
     if (me.ok) {
-      const chat = opts.sendTest
-        ? await telegram(cfg.telegram_token, "sendMessage", { chat_id: cfg.chat_id, text: "🟢 CONEXÃO OK | Robô Bac Bo Live conectado a este canal." })
-        : await telegram(cfg.telegram_token, "getChat", { chat_id: cfg.chat_id });
+      const chat = await telegram(cfg.telegram_token, "getChat", { chat_id: cfg.chat_id });
       steps.push({
         label: "Canal do Telegram",
         ok: chat.ok,
         message: chat.ok
-          ? opts.sendTest ? "Mensagem de teste entregue no canal" : "Canal encontrado"
+          ? "Canal verificado com sucesso"
           : chat.status === 400 ? "Canal não encontrado. Confira o Chat ID." : chat.status === 403 ? "O bot não é administrador do canal ou foi removido." : `Falha (HTTP ${chat.status || "---"}) ${chat.description}`,
       });
-
     }
 
     const lynx = await fetchLynx(cfg);
