@@ -69,3 +69,21 @@ cd <repository-name>
 npm i
 npm run dev
 ```
+
+## 🤖 Execução Autônoma 24/7 (Worker em Segundo Plano)
+
+Para que o robô continue enviando sinais ao Telegram mesmo com o navegador e computador desligados, execute o script autônomo contínuo:
+
+```sh
+bun run worker
+```
+
+O worker consulta a Lynxmetrics a cada 5 segundos, detecta novos resultados de Bac Bo, aplica a lógica de Martingale G1 / Empate e dispara os sinais automaticamente ao canal do Telegram.
+
+### Configuração em Nuvem (Render, Railway, Fly.io ou VPS):
+1. Conecte este repositório no provedor de sua preferência.
+2. Defina o comando de inicialização como: `bun run worker` (já pré-configurado no `Procfile`).
+3. Adicione as variáveis de ambiente:
+   - `SUPABASE_URL`: URL do Supabase
+   - `SUPABASE_SERVICE_ROLE_KEY` (recomendado) ou `ADMIN_EMAIL` + `ADMIN_PASSWORD`
+   - Opcional: `TICK_INTERVAL_MS` (padrão: `5000`)
